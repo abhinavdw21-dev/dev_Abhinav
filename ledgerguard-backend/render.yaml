@@ -1,0 +1,42 @@
+# Render blueprint: one Docker web service, plus managed MongoDB and Redis.
+# Secrets are marked sync:false and must be filled in the Render dashboard.
+services:
+  - type: web
+    name: ledgerguard-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    region: oregon
+    healthCheckPath: /health/ready
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_DB_NAME
+        value: ledgerguard
+      - key: REDIS_URL
+        sync: false
+      - key: REDIS_KEY_PREFIX
+        value: ledgerguard
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_ISSUER
+        value: ledgerguard
+      - key: JWT_AUDIENCE
+        value: ledgerguard-api
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUST_PROXY
+        value: 'true'
+      - key: REALTIME_REDIS_ADAPTER
+        value: 'true'
+      - key: REALTIME_MAX_CONNECTIONS_PER_TENANT
+        value: '500'
+      - key: INGEST_RATE_LIMIT_PER_MINUTE
+        value: '600'
+      - key: METRICS_ENABLED
+        value: 'true'

@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Format, typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      # Uses mongodb-memory-server and ioredis-mock, so no services are needed.
+      - name: Run tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify compiled entrypoint
+        run: test -f dist/index.js
+
+  docker:
+    name: Docker build and compose validation
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: ledgerguard-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Validate compose file
+        run: |
+          cp .env.example .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+          docker compose config -q
+
+  performance:
+    name: k6 smoke and load against the compose stack
+    runs-on: ubuntu-latest
+    needs: verify
+    # Performance runs are opt-in: they take minutes and are noisy on shared runners.
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+
+      - name: Start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for readiness
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4000/health/ready > /dev/null; then
+              echo "API is ready after ${attempt} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API did not become ready"
+          docker compose logs --no-color
+          exit 1
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply indexes and seed a load-test tenant
+        run: |
+          npm run db:indexes
+          npm run seed -- --tenant demo
+          npm run seed -- --tenant loadtest
+
+      - name: Mint access token
+        run: echo "TENANT_TOKEN=$(npm run --silent token -- --tenant loadtest --roles admin,writer,reader)" >> "$GITHUB_ENV"
+
+      - uses: grafana/setup-k6-action@v1
+
+      - name: Verify usage query plans
+        run: npx tsx scripts/explain-usage.ts --ephemeral --tenant demo
+
+      - name: k6 smoke
+        run: k6 run k6/smoke.js
+
+      - name: k6 load
+        run: k6 run k6/load-test.js
+
+      - name: Collect logs on failure
+        if: failure()
+        run: docker compose logs --no-color > compose.log
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: compose-logs
+          path: compose.log
+          if-no-files-found: ignore
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
