@@ -35,6 +35,7 @@ type Ack = (response: unknown) => void;
 interface ClientToServerEvents {
   [SOCKET_EVENTS.subscribe]: (payload: unknown, ack?: Ack) => void;
   [SOCKET_EVENTS.invoiceSubscribe]: (payload: unknown, ack?: Ack) => void;
+  [SOCKET_EVENTS.invoiceUnsubscribe]: (payload: unknown, ack?: Ack) => void;
   [SOCKET_EVENTS.ping]: (payload?: unknown, ack?: Ack) => void;
 }
 
@@ -45,6 +46,7 @@ interface ServerToClientEvents {
   [SOCKET_EVENTS.error]: (payload: { code: string; message: string }) => void;
   [SOCKET_EVENTS.pong]: (payload: { serverTime: string }) => void;
   [SOCKET_EVENTS.invoiceSubscribed]: (payload: { invoiceId: string }) => void;
+  [SOCKET_EVENTS.invoiceUnsubscribed]: (payload: { invoiceId: string }) => void;
 }
 
 const subscribeSchema = z.object({
@@ -94,6 +96,21 @@ function extractToken(socket: {
   }
 
   throw AppError.unauthorized();
+}
+
+function parseInvoiceRoomPayload(bucket: TokenBucket, raw: unknown, ack?: Ack): string | null {
+  if (!bucket.take()) {
+    ack?.({ ok: false, error: 'rate_limited' });
+    return null;
+  }
+
+  const parsed = invoiceSubscribeSchema.safeParse(raw);
+  if (!parsed.success || !Types.ObjectId.isValid(parsed.data.invoiceId)) {
+    ack?.({ ok: false, error: 'invalid_payload' });
+    return null;
+  }
+
+  return parsed.data.invoiceId;
 }
 
 export function createRealtimeServer(
@@ -229,23 +246,12 @@ export function createRealtimeServer(
 
     socket.on(SOCKET_EVENTS.invoiceSubscribe, (raw, ack) => {
       void (async () => {
-        if (!bucket.take()) {
-          ack?.({ ok: false, error: 'rate_limited' });
-          return;
-        }
-
-        const parsed = invoiceSubscribeSchema.safeParse(raw);
-        if (!parsed.success || !Types.ObjectId.isValid(parsed.data.invoiceId)) {
-          ack?.({ ok: false, error: 'invalid_payload' });
-          return;
-        }
+        const invoiceId = parseInvoiceRoomPayload(bucket, raw, ack);
+        if (!invoiceId) return;
 
         // Scoped lookup: a subscriber can only join an invoice room that
         // belongs to their own tenant, even though the room name is guessable.
-        const invoice = await repositories.invoices.findById(
-          claims.tenantId,
-          parsed.data.invoiceId,
-        );
+        const invoice = await repositories.invoices.findById(claims.tenantId, invoiceId);
 
         if (!invoice) {
           ack?.({ ok: false, error: 'not_found' });
@@ -254,6 +260,17 @@ export function createRealtimeServer(
 
         await socket.join(invoiceRoom(claims.tenantId, String(invoice._id)));
         socket.emit(SOCKET_EVENTS.invoiceSubscribed, { invoiceId: String(invoice._id) });
+        ack?.({ ok: true });
+      })();
+    });
+
+    socket.on(SOCKET_EVENTS.invoiceUnsubscribe, (raw, ack) => {
+      void (async () => {
+        const invoiceId = parseInvoiceRoomPayload(bucket, raw, ack);
+        if (!invoiceId) return;
+
+        await socket.leave(invoiceRoom(claims.tenantId, invoiceId));
+        socket.emit(SOCKET_EVENTS.invoiceUnsubscribed, { invoiceId });
         ack?.({ ok: true });
       })();
     });

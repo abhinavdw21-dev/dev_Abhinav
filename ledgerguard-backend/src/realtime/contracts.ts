@@ -11,6 +11,8 @@ export const SOCKET_EVENTS = {
   pong: 'realtime:pong',
   invoiceSubscribe: 'invoice:subscribe',
   invoiceSubscribed: 'invoice:subscribed',
+  invoiceUnsubscribe: 'invoice:unsubscribe',
+  invoiceUnsubscribed: 'invoice:unsubscribed',
 } as const;
 
 /** Business event types carried inside `realtime:event`. */

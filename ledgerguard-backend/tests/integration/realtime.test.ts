@@ -222,6 +222,20 @@ describe('invoice rooms', () => {
       invoiceId: String(invoice._id),
     });
     expect(alphaAck).toEqual({ ok: true });
+
+    const unsubscribed = once<{ invoiceId: string }>(alpha, SOCKET_EVENTS.invoiceUnsubscribed);
+    const unsubAck = await emitAck<{ ok: boolean }>(alpha, SOCKET_EVENTS.invoiceUnsubscribe, {
+      invoiceId: String(invoice._id),
+    });
+    expect(unsubAck).toEqual({ ok: true });
+    expect(await unsubscribed).toEqual({ invoiceId: String(invoice._id) });
+
+    const badUnsubAck = await emitAck<{ ok: boolean; error: string }>(
+      alpha,
+      SOCKET_EVENTS.invoiceUnsubscribe,
+      { invoiceId: 'not-an-object-id' },
+    );
+    expect(badUnsubAck).toEqual({ ok: false, error: 'invalid_payload' });
   });
 });
 
